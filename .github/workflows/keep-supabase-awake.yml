@@ -1,0 +1,63 @@
+# Keeps the free Supabase projects from being paused.
+#
+# Supabase pauses a Free plan project after about 7 days without database
+# activity. Between events nobody opens the apps for weeks, so this sends one
+# small read to each project's database every day.
+#
+# The read is made with the project's publishable key, which is already public
+# by design (see src/sync/config.ts). Row level security still applies, so the
+# reply may be "permission denied" or an empty list. That is fine: either way
+# Postgres ran the query, and that is the activity Supabase looks for. Only a
+# project that cannot answer at all (paused, down, deleted) fails the run, and
+# GitHub then emails the repository owner.
+#
+# Scheduled runs only start from the repository's default branch, so this has
+# to be merged there to take effect. GitHub also stops scheduled runs in a
+# repository with no commits for 60 days, and emails before it does.
+#
+# The only guaranteed fix is the Supabase Pro plan, which is never paused.
+name: Keep Supabase awake
+
+on:
+  schedule:
+    # Every day at 21:17 UTC, which is early morning in Victoria and NSW.
+    - cron: '17 21 * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: SingleTrack Site Map Creator
+            url: https://bvbtscdrlzqkyegtsjxl.supabase.co/rest/v1/site_maps?select=id&limit=1
+            key: sb_publishable_mLwX0KGyJ17Vsgvzp_yoQg_0rfZqIW8
+          # The warehouse app's project. Uncomment once it is running again,
+          # otherwise this run fails every day while it is down.
+          # - name: SingleTrack Events's Project (warehouse)
+          #   url: https://mizwsarhveepdwknupky.supabase.co/rest/v1/records?select=id&limit=1
+          #   key: sb_publishable_5aknaLXSWZl87yylnCytvA_N90af4Uy
+    name: ${{ matrix.name }}
+    steps:
+      - name: Send one small query
+        env:
+          URL: ${{ matrix.url }}
+          KEY: ${{ matrix.key }}
+        run: |
+          for attempt in 1 2 3; do
+            status=$(curl -sS -o reply.txt -w '%{http_code}' --max-time 30 \
+              -H "apikey: $KEY" "$URL" || echo 000)
+            echo "Attempt $attempt: HTTP $status"
+            head -c 300 reply.txt 2>/dev/null; echo
+            # Any answer below 500 means the database is up and ran the query.
+            if [ "$status" != "000" ] && [ "$status" -lt 500 ]; then
+              exit 0
+            fi
+            sleep 30
+          done
+          echo "::error::The project did not answer. It may be paused: check the Supabase dashboard."
+          exit 1
